@@ -119,13 +119,15 @@ pub enum PackQuality {
 }
 
 impl PackQuality {
-    /// Cells along the longest side of the raster grid.
-    fn cells(self, resolution: u32) -> usize {
-        let r = resolution as usize;
+    /// Cells along the longest side of the raster grid, aligned to exact usable texels.
+    fn cells_for_size(self, resolution: u32, size: DVec2) -> usize {
+        let usable_px = (size.max_element() * resolution.max(1) as f64)
+            .round()
+            .max(1.0) as usize;
         match self {
-            PackQuality::Low => (r / 4).clamp(32, 512),
-            PackQuality::Normal => raster_cells(resolution),
-            PackQuality::High => r.clamp(64, 2048),
+            PackQuality::Low => (usable_px / 2).clamp(32, 1024),
+            PackQuality::Normal => usable_px.clamp(64, 2048),
+            PackQuality::High => (usable_px * 2).clamp(128, 4096),
         }
     }
 
@@ -566,7 +568,9 @@ fn pack_grouped_impl_order(
         set_texel_density_grouped(mesh, uv, islands, targets, groups, density, opts.resolution);
     }
 
-    // Build one item per group, then one for each remaining island.
+    // Build one item per group, then keep any remaining target islands that
+    // share a UV-welded non-manifold or inconsistent-winding edge together as
+    // one rigid packing item so pre-authored UV shells are never torn apart.
     let mut grouped = vec![false; islands.count()];
     let mut item_islands = Vec::with_capacity(targets.len());
     for group in groups {
@@ -575,13 +579,57 @@ fn pack_grouped_impl_order(
         }
         item_islands.push(group.clone());
     }
-    item_islands.extend(
-        targets
-            .iter()
-            .copied()
-            .filter(|&i| !grouped[i])
-            .map(|i| vec![i]),
-    );
+    let ungrouped: Vec<usize> = targets.iter().copied().filter(|&i| !grouped[i]).collect();
+    if !ungrouped.is_empty() {
+        let mut parent: Vec<usize> = (0..ungrouped.len()).collect();
+        fn find_p(p: &mut [usize], mut x: usize) -> usize {
+            while p[x] != x {
+                p[x] = p[p[x]];
+                x = p[x];
+            }
+            x
+        }
+        // Group corners on non-manifold mesh edges whose UV edge endpoints coincide.
+        let mut nm_edges: std::collections::HashMap<usize, Vec<(usize, DVec2, DVec2)>> =
+            std::collections::HashMap::new();
+        for (local_idx, &isl) in ungrouped.iter().enumerate() {
+            for &f in islands.faces(isl) {
+                for c in mesh.face_corners(f as usize) {
+                    let e = mesh.corner_edge(c);
+                    if !mesh.is_non_manifold(e) {
+                        continue;
+                    }
+                    let u0 = uv.uv_at_corner(c);
+                    let u1 = uv.uv_at_corner(mesh.next(c));
+                    let entry = nm_edges.entry(e).or_default();
+                    for &(other_local, o0, o1) in entry.iter() {
+                        let same = (u0 - o0).length_squared() < 1e-14
+                            && (u1 - o1).length_squared() < 1e-14;
+                        let rev = (u0 - o1).length_squared() < 1e-14
+                            && (u1 - o0).length_squared() < 1e-14;
+                        if same || rev {
+                            let ra = find_p(&mut parent, local_idx);
+                            let rb = find_p(&mut parent, other_local);
+                            if ra != rb {
+                                parent[rb.max(ra)] = ra.min(rb);
+                            }
+                        }
+                    }
+                    entry.push((local_idx, u0, u1));
+                }
+            }
+        }
+        let mut buckets = vec![Vec::new(); ungrouped.len()];
+        for (idx, &isl) in ungrouped.iter().enumerate() {
+            let r = find_p(&mut parent, idx);
+            buckets[r].push(isl);
+        }
+        for b in buckets {
+            if !b.is_empty() {
+                item_islands.push(b);
+            }
+        }
+    }
 
     // Normalize each item: rotate, lay flat, move to the origin.
     let mut items: Vec<(Vec<u32>, DVec2)> = Vec::with_capacity(item_islands.len());
@@ -621,7 +669,7 @@ fn pack_grouped_impl_order(
             origin,
             size,
             pad,
-            cells: opts.quality.cells(opts.resolution),
+            cells: opts.quality.cells_for_size(opts.resolution, size),
             xforms: opts.xforms(),
             max_scale,
             max_tiles,
@@ -829,6 +877,7 @@ fn pack_padding_perfect_impl(
 }
 
 /// Cells per side of the raster grid: about 2 px per cell, capped for speed.
+#[allow(dead_code)]
 fn raster_cells(resolution: u32) -> usize {
     (resolution as usize / 2).clamp(64, 1024)
 }
