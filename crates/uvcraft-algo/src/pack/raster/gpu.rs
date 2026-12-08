@@ -250,15 +250,17 @@ impl Finder {
 #[cfg(not(target_arch = "wasm32"))]
 static FINDER: OnceLock<Option<Finder>> = OnceLock::new();
 
+pub(super) fn enabled() -> bool {
+    std::env::var_os("UVCRAFT_GPU_PACK").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 /// Small masks and candidate grids are faster on the CPU.
 pub(super) fn eligible(grid: &Grid, mask: &Mask) -> bool {
     !cfg!(target_arch = "wasm32") && eligible_async(grid, mask)
 }
 
 pub(super) fn eligible_async(grid: &Grid, mask: &Mask) -> bool {
-    std::env::var_os("UVCRAFT_GPU_PACK").as_deref() != Some(std::ffi::OsStr::new("0"))
-        && grid.gx * grid.gy >= 256 * 256
-        && mask.h >= 8
+    enabled() && grid.gx * grid.gy >= 256 * 256 && mask.h >= 32
 }
 
 #[cfg(not(target_arch = "wasm32"))]
