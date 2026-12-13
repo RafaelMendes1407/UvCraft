@@ -11,7 +11,7 @@ name = "uvcraft-app"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "wayland", "x11"] }
 bytemuck = { version = "1", features = ["derive"] }
 rfd = "0.18"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -28,4 +28,4 @@ uvcraft-bridge.workspace = true
 workspace = true
 
 [dev-dependencies]
-pollster = "0.4"
+pollster = "1.0"
